@@ -13,50 +13,65 @@ button{background:#c0392b;color:#fff;border:0;border-radius:6px;cursor:pointer}
 <script>
 const GIFTS = {chocolates:'🍫 Chocolates', calcetines:'🧦 Calcetines', gorrito:'🧢 Gorrito'};
 const app = document.getElementById('app');
-const exId = new URLSearchParams(location.search).get('id');
-const api = async (p, o) => {
-  const r = await fetch('/api/ex' + p, o && {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(o)});
-  return r.json();
-};
+const q = new URLSearchParams(location.search);
+const get = async (p) => (await fetch('/api/' + p)).json();
+const post = async (p, o) => (await fetch('/api/' + p, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(o)})).json();
 function esc(s){return s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 
-if (!exId) {
+if (q.get('t')) personal(q.get('t'));
+else if (q.get('id') && q.get('admin')) admin(q.get('id'), q.get('admin'));
+else {
   app.innerHTML = `<input id=t placeholder="Nombre del intercambio">
     <textarea id=n rows=6 placeholder="Un nombre por línea"></textarea>
     <button id=go>Crear intercambio</button><p id=err></p>`;
   go.onclick = async () => {
-    const d = await api('', {title:t.value, names:n.value.split('\n')});
+    const d = await post('ex', {title:t.value, names:n.value.split('\n')});
     if (d.error) return err.textContent = d.error;
-    localStorage['admin_' + d.id] = d.admin;
-    location.search = '?id=' + d.id;
+    location.search = '?id=' + d.id + '&admin=' + d.admin;
   };
-} else render();
+}
 
-async function render() {
-  const x = await api('/' + exId);
+async function admin(id, key) {
+  const x = await get('ex/' + id + '?admin=' + key);
   if (x.error) return app.textContent = x.error;
-  const admin = localStorage['admin_' + exId];
-  let h = `<h2>${esc(x.title)}</h2>
-    <p>Comparte este link: <b>${esc(location.href)}</b></p>
-    <select id=who><option value="">¿Quién eres?</option>${x.people.map(p=>`<option>${esc(p.name)}</option>`).join('')}</select>`;
-  if (!x.drawn) {
-    h += `<select id=gift>${Object.entries(GIFTS).map(([k,v])=>`<option value=${k}>${v}</option>`).join('')}</select>
-      <button id=save>Guardar mi opción</button>`;
-  } else h += `<button id=res>Ver a quién le regalo</button>`;
-  h += `<div id=out class=box></div><h3>Participantes</h3><ul>${x.people.map(p=>`<li>${esc(p.name)} — ${p.gift?GIFTS[p.gift]:'sin elegir'}</li>`).join('')}</ul>`;
-  if (admin && !x.drawn) h += `<button id=draw>🎲 Sortear</button>`;
+  const base = location.origin + location.pathname;
+  app.innerHTML = `<h2>${esc(x.title)}</h2>
+    <p>Guarda esta página (es solo para ti). Manda a cada quien <b>su</b> link:</p>
+    ${x.people.map(p => {
+      const link = base + '?t=' + p.token;
+      const wa = 'https://wa.me/?text=' + encodeURIComponent('Hola ' + p.name + ', tu link del intercambio "' + x.title + '": ' + link);
+      return `<div class=box><b>${esc(p.name)}</b> ${p.chosen ? '✅' : '⏳'}<br>
+        <a href="${wa}" target=_blank>Enviar por WhatsApp</a> ·
+        <a href="#" data-l="${link}" class=cp>Copiar link</a></div>`;
+    }).join('')}
+    ${x.drawn ? '<p>✅ Sorteo realizado</p>' : '<button id=draw>🎲 Sortear</button>'}<p id=out></p>`;
+  document.querySelectorAll('.cp').forEach(a => a.onclick = e => {
+    e.preventDefault(); navigator.clipboard.writeText(a.dataset.l); a.textContent = '¡Copiado!';
+  });
+  if (window.draw) draw.onclick = async () => {
+    if (!confirm('¿Sortear ya? Ya no se podrá cambiar.')) return;
+    const d = await post('ex/' + id + '/draw', {admin:key});
+    if (d.error) out.textContent = d.error; else admin(id, key);
+  };
+}
+
+async function personal(token) {
+  const x = await get('me/' + token);
+  if (x.error) return app.textContent = x.error;
+  let h = `<h2>${esc(x.title)}</h2><p>Hola <b>${esc(x.name)}</b> 👋</p>`;
+  if (x.drawn) {
+    h += `<div class=box>Te tocó regalarle a <b>${esc(x.target)}</b><br>
+      Esa persona quiere: ${x.targetGift ? GIFTS[x.targetGift] : '(no eligió, ¡sorpresa!)'}</div>`;
+  } else {
+    h += `<p>¿Qué te gustaría recibir?</p>
+      <select id=gift>${Object.entries(GIFTS).map(([k,v])=>`<option value=${k} ${x.gift===k?'selected':''}>${v}</option>`).join('')}</select>
+      <button id=save>Guardar mi opción</button><p id=out>${x.gift ? '✅ Guardado' : ''}</p>
+      <p>Cuando el organizador haga el sorteo, vuelve a abrir este link para ver a quién le toca regalarte.</p>`;
+  }
   app.innerHTML = h;
   if (window.save) save.onclick = async () => {
-    if (!who.value) return out.textContent = 'Elige tu nombre';
-    await api('/' + exId + '/gift', {name:who.value, gift:gift.value}); render();
-  };
-  if (window.draw) draw.onclick = async () => {
-    const d = await api('/' + exId + '/draw', {admin}); if (d.error) out.textContent = d.error; else render();
-  };
-  if (window.res) res.onclick = async () => {
-    if (!who.value) return out.textContent = 'Elige tu nombre';
-    const d = await api('/' + exId + '/result?name=' + encodeURIComponent(who.value));
-    out.innerHTML = d.error ? esc(d.error) : `Te tocó regalarle a <b>${esc(d.target)}</b><br>Quiere: ${d.gift?GIFTS[d.gift]:'(no eligió, ¡sorpresa!)'}`;
+    const d = await post('me/' + token, {gift:gift.value});
+    out.textContent = d.error || '✅ Guardado';
   };
 }
 </script></body></html>

@@ -33,69 +33,66 @@ const body = (req) =>
     req.on('end', () => { try { ok(JSON.parse(s || '{}')); } catch { ok({}); } });
   });
 
-// Vista pública: nunca expone resultados del sorteo
-const view = (x) => ({
-  id: x.id,
-  title: x.title,
-  drawn: x.drawn,
-  people: x.people.map((p) => ({ name: p.name, gift: p.gift })),
-});
+const find = (token) => {
+  for (const x of Object.values(db)) {
+    const p = x.people.find((p) => p.token === token);
+    if (p) return { x, p };
+  }
+};
 
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
-  const m = url.pathname.match(/^\/api\/ex(?:\/([a-f0-9]+))?(?:\/(gift|draw|result))?$/);
+  const m = url.pathname.match(/^\/api\/(ex|me)(?:\/([a-f0-9]+))?(?:\/(draw))?$/);
 
   if (!m) {
     const f = path.join(PUBLIC, url.pathname === '/' ? 'index.html' : url.pathname);
     if (!f.startsWith(PUBLIC) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) {
       res.writeHead(404); return res.end('Not found');
     }
-    res.writeHead(200, { 'Content-Type': f.endsWith('.js') ? 'text/javascript' : 'text/html; charset=utf-8' });
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     return fs.createReadStream(f).pipe(res);
   }
 
-  const [, exId, action] = m;
-
-  if (!exId && req.method === 'POST') {
-    const { title, names } = await body(req);
-    const clean = [...new Set((names || []).map((n) => String(n).trim()).filter(Boolean))];
-    if (clean.length < 2) return send(res, 400, { error: 'Mínimo 2 nombres distintos' });
-    const x = { id: id(4), admin: id(8), title: String(title || 'Intercambio').slice(0, 80),
-      people: clean.map((name) => ({ name, gift: null, target: null })), drawn: false };
-    db[x.id] = x; save();
-    return send(res, 200, { ...view(x), admin: x.admin });
-  }
-
-  const x = db[exId];
-  if (!x) return send(res, 404, { error: 'No existe' });
-
-  if (!action && req.method === 'GET') return send(res, 200, view(x));
-
+  const [, kind, key, action] = m;
   const b = req.method === 'POST' ? await body(req) : {};
 
-  if (action === 'gift') {
-    const p = x.people.find((p) => p.name === b.name);
-    if (!p || !GIFTS.includes(b.gift)) return send(res, 400, { error: 'Datos inválidos' });
+  if (kind === 'ex' && !key && req.method === 'POST') {
+    const clean = [...new Set((b.names || []).map((n) => String(n).trim()).filter(Boolean))];
+    if (clean.length < 2) return send(res, 400, { error: 'Mínimo 2 nombres distintos' });
+    const x = { id: id(4), admin: id(8), title: String(b.title || 'Intercambio').slice(0, 80),
+      people: clean.map((name) => ({ name, token: id(8), gift: null, target: null })), drawn: false };
+    db[x.id] = x; save();
+    return send(res, 200, { id: x.id, admin: x.admin });
+  }
+
+  if (kind === 'ex') {
+    const x = db[key];
+    if (!x || url.searchParams.get('admin') !== x.admin && b.admin !== x.admin) {
+      return send(res, 403, { error: 'No autorizado' });
+    }
+    if (action === 'draw' && req.method === 'POST') {
+      if (x.drawn) return send(res, 400, { error: 'Ya se sorteó' });
+      const t = draw(x.people.map((p) => p.name));
+      x.people.forEach((p, i) => (p.target = t[i]));
+      x.drawn = true; save();
+    }
+    return send(res, 200, { title: x.title, drawn: x.drawn,
+      people: x.people.map((p) => ({ name: p.name, token: p.token, chosen: !!p.gift })) });
+  }
+
+  // kind === 'me': solo lo propio de cada persona
+  const f = key && find(key);
+  if (!f) return send(res, 404, { error: 'Link inválido' });
+  const { x, p } = f;
+  if (req.method === 'POST') {
     if (x.drawn) return send(res, 400, { error: 'Ya se sorteó' });
+    if (!GIFTS.includes(b.gift)) return send(res, 400, { error: 'Opción inválida' });
     p.gift = b.gift; save();
-    return send(res, 200, view(x));
   }
-
-  if (action === 'draw') {
-    if (b.admin !== x.admin) return send(res, 403, { error: 'Solo el organizador puede sortear' });
-    if (x.drawn) return send(res, 400, { error: 'Ya se sorteó' });
-    const names = x.people.map((p) => p.name);
-    const t = draw(names);
-    x.people.forEach((p, i) => (p.target = t[i]));
-    x.drawn = true; save();
-    return send(res, 200, view(x));
-  }
-
-  if (action === 'result') {
-    const p = x.people.find((p) => p.name === url.searchParams.get('name'));
-    if (!x.drawn || !p) return send(res, 400, { error: 'Aún no hay sorteo' });
+  const out = { title: x.title, name: p.name, gift: p.gift, drawn: x.drawn };
+  if (x.drawn) {
     const t = x.people.find((q) => q.name === p.target);
-    return send(res, 200, { target: t.name, gift: t.gift });
+    out.target = t.name; out.targetGift = t.gift;
   }
-  send(res, 404, { error: 'No existe' });
+  send(res, 200, out);
 }).listen(process.env.PORT || 3000, () => console.log('http://localhost:' + (process.env.PORT || 3000)));
